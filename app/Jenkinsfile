@@ -1,0 +1,111 @@
+
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_IMAGE = 'devendra0111/jenkins-cicd-lab'
+        DEPLOY_SERVER = '192.168.20.166'
+        DEPLOY_USER = 'devendra'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Test Application') {
+            steps {
+                sh '''
+                    test -f Dockerfile
+                    test -f app/index.html
+                    echo "Application files verified"
+                '''
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                    -t $DOCKER_IMAGE:$BUILD_NUMBER \
+                    -t $DOCKER_IMAGE:latest .
+                '''
+            }
+        }
+
+        stage('Test Docker Image') {
+            steps {
+                sh '''
+                    docker run -d \
+                    --name cicd-test \
+                    -p 18081:80 \
+                    $DOCKER_IMAGE:$BUILD_NUMBER
+
+                    trap 'docker rm -f cicd-test >/dev/null 2>&1 || true' EXIT
+
+                    for i in $(seq 1 15); do
+                        if curl -fsS http://127.0.0.1:18081; then
+                            echo "Application test successful"
+                            exit 0
+                        fi
+                        sleep 2
+                    done
+
+                    echo "Application test failed"
+                    exit 1
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-creds',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login \
+                        -u "$DOCKER_USER" --password-stdin
+
+                        docker push $DOCKER_IMAGE:$BUILD_NUMBER
+                        docker push $DOCKER_IMAGE:latest
+
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy Application') {
+            steps {
+                sshagent(credentials: ['deploy-ssh']) {
+                    sh '''
+                        ssh -o StrictHostKeyChecking=accept-new \
+                        $DEPLOY_USER@$DEPLOY_SERVER \
+                        "docker pull $DOCKER_IMAGE:$BUILD_NUMBER &&
+                        (docker rm -f cicd-app >/dev/null 2>&1 || true) &&
+                        docker run -d --restart unless-stopped \
+                        --name cicd-app \
+                        -p 8081:80 \
+                        $DOCKER_IMAGE:$BUILD_NUMBER"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI/CD Pipeline completed successfully!'
+        }
+        failure {
+            echo 'CI/CD Pipeline failed. Check console output.'
+        }
+    }
+}
