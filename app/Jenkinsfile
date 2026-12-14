@@ -10,17 +10,14 @@ pipeline {
 
     stages {
 
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
         stage('Test Application') {
             steps {
                 sh '''
-                    test -f Dockerfile
+                    echo "Checking application files..."
+
+                    test -f app/Dockerfile
                     test -f app/index.html
+
                     echo "Application files verified"
                 '''
             }
@@ -30,6 +27,7 @@ pipeline {
             steps {
                 sh '''
                     docker build \
+                    -f app/Dockerfile \
                     -t $DOCKER_IMAGE:$BUILD_NUMBER \
                     -t $DOCKER_IMAGE:latest .
                 '''
@@ -39,6 +37,8 @@ pipeline {
         stage('Test Docker Image') {
             steps {
                 sh '''
+                    docker rm -f cicd-test >/dev/null 2>&1 || true
+
                     docker run -d \
                     --name cicd-test \
                     -p 18081:80 \
@@ -47,7 +47,7 @@ pipeline {
                     trap 'docker rm -f cicd-test >/dev/null 2>&1 || true' EXIT
 
                     for i in $(seq 1 15); do
-                        if curl -fsS http://127.0.0.1:18081; then
+                        if curl -fsS http://127.0.0.1:18081 >/dev/null; then
                             echo "Application test successful"
                             exit 0
                         fi
